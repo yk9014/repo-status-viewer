@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>リポジトリ状況ビューア</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,"Yu Gothic",sans-serif;background:#f4f6f8;color:#222}
+header{background:#24292f;padding:0 16px;display:flex;gap:4px;align-items:center}
+header h1{font-size:16px;color:#fff;margin:0 16px 0 0}
+header a{color:#ddd;text-decoration:none;padding:14px 12px}
+header a.active{background:#0969da;color:#fff}
+main{max-width:960px;margin:20px auto;padding:0 16px}
+h2{margin-top:0}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+.panel{background:#fff;border:1px solid #d0d7de;border-radius:8px;padding:16px;display:flex;flex-direction:column;gap:8px;min-height:170px}
+.panel h3{margin:0;font-size:16px;word-break:break-all}
+.count{font-size:32px;font-weight:700;color:#0969da}
+.count small{font-size:13px;color:#666;font-weight:400}
+button,.btn{background:#0969da;color:#fff;border:0;border-radius:6px;padding:8px 14px;cursor:pointer;font-size:14px;text-decoration:none;display:inline-block}
+button.danger{background:#cf222e}
+button.sub{background:#6e7781}
+input[type=text]{padding:8px;width:min(480px,100%);border:1px solid #bbb;border-radius:6px;font-size:14px}
+.card{background:#fff;border:1px solid #d0d7de;border-radius:8px;padding:16px;margin-bottom:16px}
+ul.list{list-style:none;padding:0;margin:0}
+ul.list li{display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid #eee;gap:8px}
+.msg{margin:8px 0;color:#cf222e}.ok{color:#1a7f37}
+.pager{display:flex;gap:8px;align-items:center;margin-top:16px}
+.bars{display:flex;gap:8px;align-items:flex-end;height:140px;margin:12px 0}
+.bar{flex:1;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;height:100%;font-size:12px}
+.bar div{width:100%;background:#2da44e;border-radius:4px 4px 0 0;min-height:1px}
+.commit{padding:6px 0;border-bottom:1px solid #eee;font-size:14px}
+.commit span{color:#666;font-size:12px}
+@media(max-width:700px){.grid{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Repo Viewer</h1>
+  <a href="#/" data-r="home">一覧表示</a>
+  <a href="#/add" data-r="add">登録</a>
+  <a href="#/list" data-r="list">リポジトリ管理</a>
+</header>
+<main id="app"></main>
+
+<script>
+const KEY = 'repos.v1';
+const $app = document.getElementById('app');
+const load = () => JSON.parse(localStorage.getItem(KEY) || '[]');
+const save = v => localStorage.setItem(KEY, JSON.stringify(v));
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+// "https://github.com/owner/repo(.git)" or "owner/repo" -> {owner, name}
+function parseRepo(input) {
+  const m = input.trim().match(/^(?:https?:\/\/github\.com\/)?([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/i);
+  return m ? { owner: m[1], name: m[2] } : null;
+}
+const repoId = r => `${r.owner}/${r.name}`;
+const repoUrl = r => `https://github.com/${r.owner}/${r.name}`;
+
+async function fetchCommits(r, sinceDate) {
+  const out = [];
+  for (let page = 1; page <= 5; page++) {
+    const res = await fetch(`https://api.github.com/repos/${r.owner}/${r.name}/commits?since=${sinceDate.toISOString()}&per_page=100&page=${page}`);
+    if (res.status === 409) return out; // empty repo
+    if (res.status === 403 || res.status === 429) throw new Error('APIレート制限に達しました。しばらく待ってください');
+    if (res.status === 404) throw new Error('リポジトリが見つかりません(非公開の可能性)');
+    if (!res.ok) throw new Error('取得失敗 (' + res.status + ')');
+    const data = await res.json();
+    out.push(...data);
+    if (data.length < 100) break;
+  }
+  return out;
+}
+const startOfDay = d => { const x = new Date(d); x.setHours(0,0,0,0); return x; };
+const dayKey = d => { const x = new Date(d); return `${x.getMonth()+1}/${x.getDate()}`; };
+
+let page = 0;
+const PER = 9;
+
+function nav(route) {
+  document.querySelectorAll('header a').forEach(a => a.classList.toggle('active', a.dataset.r === route));
+}
+
+// 画面2
+function viewHome() {
+  nav('home');
+  const repos = load();
+  if (!repos.length) {
+    $app.innerHTML = '<h2>リポジトリ状況</h2><div class="card">まだ登録がありません。<a href="#/add">登録画面</a>から追加してください。</div>';
+    return;
+  }
+  const pages = Math.ceil(repos.length / PER);
+  if (page >= pages) page = pages - 1;
+  const slice = repos.slice(page * PER, page * PER + PER);
+  $app.innerHTML = `<h2>リポジトリ状況(本日)</h2><div class="grid">${slice.map((r, i) => `
+    <div class="panel">
+      <h3>${esc(r.name)}</h3>
+      <div class="count" id="c${i}">…<small> 件のコミット</small></div>
+      <a href="${repoUrl(r)}" target="_blank" rel="noopener">${esc(repoId(r))} ↗</a>
+      <div style="margin-top:auto"><a class="btn" href="#/detail/${encodeURIComponent(r.owner)}/${encodeURIComponent(r.name)}">詳細を見る</a></div>
+    </div>`).join('')}</div>
+    ${pages > 1 ? `<div class="pager"><button class="sub" id="prev" ${page===0?'disabled':''}>← 前</button><span>${page+1} / ${pages}</span><button class="sub" id="next" ${page>=pages-1?'disabled':''}>次 →</button></div>` : ''}`;
+  if (pages > 1) {
+    prev.onclick = () => { page--; viewHome(); };
+    next.onclick = () => { page++; viewHome(); };
+  }
+  const today = startOfDay(new Date());
+  slice.forEach(async (r, i) => {
+    const el = document.getElementById('c' + i);
+    try {
+      const commits = await fetchCommits(r, today);
+      el.innerHTML = `${commits.length}<small> 件のコミット</small>`;
+    } catch (e) { el.innerHTML = `<small class="msg">${esc(e.message)}</small>`; }
+  });
+}
+
+// 画面1
+function viewAdd() {
+  nav('add');
+  $app.innerHTML = `<h2>リポジトリを登録</h2><div class="card">
+    <p>GitHubの公開リポジトリのURL(例: https://github.com/octocat/Hello-World)</p>
+    <form id="f"><input type="text" id="url" placeholder="https://github.com/owner/repo" required>
+    <button>登録</button></form><div id="m" class="msg"></div></div>
+    <a class="btn sub" href="#/">← 一覧へ</a> <a class="btn sub" href="#/list">管理画面へ</a>`;
+  f.onsubmit = async e => {
+    e.preventDefault();
+    const r = parseRepo(url.value);
+    if (!r) { m.className = 'msg'; m.textContent = 'URLの形式が正しくありません'; return; }
+    const repos = load();
+    if (repos.some(x => repoId(x).toLowerCase() === repoId(r).toLowerCase())) { m.className = 'msg'; m.textContent = 'すでに登録されています'; return; }
+    repos.push(r); save(repos);
+    m.className = 'msg ok'; m.textContent = `${repoId(r)} を登録しました`;
+    url.value = '';
+  };
+}
+
+// 画面4
+function viewList() {
+  nav('list');
+  const repos = load();
+  $app.innerHTML = `<h2>登録リポジトリ一覧</h2><div class="card">${repos.length ? `<ul class="list">${repos.map((r, i) => `
+    <li><span><a href="${repoUrl(r)}" target="_blank" rel="noopener">${esc(repoId(r))}</a></span>
+    <button class="danger" data-i="${i}">削除</button></li>`).join('')}</ul>` : '登録がありません。'}</div>
+    <a class="btn" href="#/add">+ 追加</a> <a class="btn sub" href="#/">← 一覧へ</a>`;
+  $app.querySelectorAll('button[data-i]').forEach(b => b.onclick = () => {
+    const r = repos[+b.dataset.i];
+    if (!confirm(`${repoId(r)} を削除しますか?`)) return;
+    repos.splice(+b.dataset.i, 1); save(repos); viewList();
+  });
+}
+
+// 画面3
+async function viewDetail(owner, name) {
+  nav('home');
+  const r = { owner, name };
+  $app.innerHTML = `<h2>${esc(repoId(r))} — 直近1週間</h2><div id="body" class="card">読み込み中…</div>
+    <a class="btn sub" href="#/">← 一覧へ</a> <a class="btn" href="${repoUrl(r)}" target="_blank" rel="noopener">GitHubで開く ↗</a>`;
+  try {
+    const since = startOfDay(new Date(Date.now() - 6 * 86400000));
+    const commits = await fetchCommits(r, since);
+    const days = [];
+    for (let i = 6; i >= 0; i--) days.push(dayKey(Date.now() - i * 86400000));
+    const cnt = Object.fromEntries(days.map(d => [d, 0]));
+    commits.forEach(c => { const k = dayKey(c.commit.author.date); if (k in cnt) cnt[k]++; });
+    const max = Math.max(1, ...Object.values(cnt));
+    document.getElementById('body').innerHTML = `
+      <div><b>合計 ${commits.length} 件</b></div>
+      <div class="bars">${days.map(d => `<div class="bar">${cnt[d]}<div style="height:${cnt[d]/max*100}%"></div>${d}</div>`).join('')}</div>
+      ${commits.length ? commits.map(c => `<div class="commit"><a href="${esc(c.html_url)}" target="_blank" rel="noopener">${esc(c.commit.message.split('\n')[0])}</a><br>
+        <span>${esc(c.commit.author.name)} ・ ${new Date(c.commit.author.date).toLocaleString('ja-JP')}</span></div>`).join('') : '<p>この期間のコミットはありません。</p>'}`;
+  } catch (e) { document.getElementById('body').innerHTML = `<span class="msg">${esc(e.message)}</span>`; }
+}
+
+function route() {
+  const p = location.hash.replace(/^#/, '').split('/').filter(Boolean).map(decodeURIComponent);
+  if (p[0] === 'add') viewAdd();
+  else if (p[0] === 'list') viewList();
+  else if (p[0] === 'detail' && p.length >= 3) viewDetail(p[1], p[2]);
+  else viewHome();
+}
+addEventListener('hashchange', route);
+route();
+</script>
+</body>
+</html>
